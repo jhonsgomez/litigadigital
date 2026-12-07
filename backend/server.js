@@ -958,16 +958,43 @@ const hasValidSignature = (buffer, ext) => {
 
 // Extrae el texto para que el asistente lo use como contexto. Si no se puede leer,
 // el archivo se guarda igual y la interfaz avisa que la IA no lo usara.
+const mammoth = require('mammoth');
+const { PDFParse } = require('pdf-parse');
+
 const extractFileText = async (buffer, ext) => {
     try {
         let text = '';
-        if (ext === '.txt') text = buffer.toString('utf8');
-        else if (ext === '.pdf') text = (await require('pdf-parse')(buffer)).text;
-        else if (ext === '.docx') text = (await require('mammoth').extractRawText({ buffer })).value;
-        text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, FILE_RULES.maxTextChars);
+
+        if (ext === '.txt') {
+            text = buffer.toString('utf8');
+        }
+        else if (ext === '.pdf') {
+            const parser = new PDFParse({ data: buffer });
+
+            try {
+                const result = await parser.getText();
+                text = result.text;
+            } finally {
+                await parser.destroy();
+            }
+        }
+        else if (ext === '.docx') {
+            text = (await mammoth.extractRawText({ buffer })).value;
+        }
+
+        text = String(text || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, FILE_RULES.maxTextChars);
+
         return text || null;
+
     } catch (error) {
-        console.error('[BACKEND] No se pudo leer el texto del archivo:', error.message || error);
+        console.error(
+            '[BACKEND] No se pudo leer el texto del archivo:',
+            error
+        );
+
         return null;
     }
 };
