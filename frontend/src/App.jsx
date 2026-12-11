@@ -19,6 +19,18 @@ const MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024;
 const FILE_EXTENSIONS = ['.pdf', '.docx', '.txt'];
 const STOP_WAIT_MS = 15000;
 
+// -- Rutas: '/' landing publica (landing.html), '/login' acceso, '/app' aplicacion protegida --
+// landing.html debe estar en la carpeta public/ del proyecto (Vite la sirve en la raiz).
+const LANDING_SRC = '/landing.html';
+const ROUTES = ['/', '/login', '/app'];
+// Enlaces/botones de landing.html que deben abrir una ruta de la app (ademas de href="/login" o href="/app").
+// Tambien funciona poniendo data-route="/login" en cualquier elemento del HTML.
+const LANDING_ROUTE_ALIASES = { '#login': '/login', 'login': '/login', 'login.html': '/login' };
+const getRoute = () => {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  return ROUTES.includes(path) ? path : '/';
+};
+
 const BLUE = '#0A57A7';
 const INITIAL_FORM = { case_name: '', case_description: '', tipo: '', audioSource: 'mic', file: null };
 
@@ -102,6 +114,7 @@ const BTN_DANGER = `${BTN} bg-red-600 text-white hover:bg-red-700 focus-visible:
 const BTN_SMALL =
   'inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 ' +
   'transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-legalBlue';
+// eslint-disable-next-line no-unused-vars
 const NAV_LINK =
   'rounded-lg px-3 py-2 text-base text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 ' +
   'focus:outline-none focus-visible:ring-2 focus-visible:ring-legalBlue';
@@ -535,7 +548,33 @@ function HeroDemo() {
   );
 }
 
-function LandingPage({ onLogin }) {
+// =================== Landing publica (landing.html) ===================
+// Se muestra en un iframe para que sus estilos/scripts no choquen con Tailwind ni con la app.
+function LandingFrame({ onNavigate }) {
+  const handleLoad = (event) => {
+    const doc = event.currentTarget.contentDocument;
+    if (!doc) return;
+    doc.addEventListener('click', (e) => {
+      const el = e.target.closest?.('[data-route], a[href]');
+      if (!el) return;
+      const target = el.getAttribute('data-route') || el.getAttribute('href');
+      const route = LANDING_ROUTE_ALIASES[target] || (ROUTES.includes(target) ? target : null);
+      if (route) { e.preventDefault(); onNavigate(route); return; }
+      // Enlaces externos: pestana nueva (el resto, como #seccion, mailto: o tel:, funciona normal)
+      if (el.tagName === 'A' && /^https?:\/\//i.test(target) && new URL(target).origin !== window.location.origin) {
+        e.preventDefault();
+        window.open(target, '_blank', 'noopener,noreferrer');
+      }
+    });
+  };
+  return (
+    <iframe src={LANDING_SRC} title="LitigaDigital" onLoad={handleLoad}
+      className="fixed inset-0 w-full h-full border-0 bg-white" />
+  );
+}
+
+// =================== Login (ruta /login) ===================
+function LoginPage({ onLogin, onBack }) {
   const [form, setForm] = useState({ correo: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -593,6 +632,10 @@ function LandingPage({ onLogin }) {
               </button>
             </form>
             <p className="text-sm text-gray-500 mt-6 leading-relaxed">No tiene cuenta? Solicitela al administrador.</p>
+            <button type="button" onClick={onBack}
+              className="mt-4 text-sm text-legalBlue underline hover:text-blue-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-legalBlue rounded">
+              Volver al inicio
+            </button>
           </div>
         </section>
       </main>
@@ -888,6 +931,7 @@ function App() {
   const [authUser, setAuthUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   // -- Navegacion --
+  const [route, setRoute] = useState(getRoute);
   const [currentView, setCurrentView] = useState('list');
   // -- Historial --
   const [sessionsList, setSessionsList] = useState([]);
@@ -919,6 +963,7 @@ function App() {
   // -- Referencias mutables --
   const tokenRef = useRef(readToken());
   const logoutRef = useRef(null);
+  const liveRef = useRef(false);
   const socketRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
@@ -927,6 +972,14 @@ function App() {
   const transcriptEndRef = useRef(null);
 
   const canStartSessions = authUser?.rol === 'admin' || Boolean(authUser?.suscripcion_activa);
+
+  // =================== Rutas ===================
+  const navigate = useCallback((to, replace = false) => {
+    const current = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (current !== to) window.history[replace ? 'replaceState' : 'pushState'](null, '', to);
+    setRoute(to);
+    window.scrollTo(0, 0);
+  }, []);
 
   // =================== Comunicacion con el backend ===================
   const apiFetch = useCallback(async (path, options = {}) => {
@@ -964,6 +1017,28 @@ function App() {
     restoreSession();
   }, [apiFetch]);
 
+  // Botones atras/adelante del navegador. Con una fase en curso no se permite salir de /app.
+  useEffect(() => {
+    const onPopState = () => {
+      const next = getRoute();
+      if (liveRef.current && next !== '/app') {
+        window.history.pushState(null, '', '/app');
+        showToast('Finaliza la fase en curso antes de salir.', 'warning');
+        return;
+      }
+      setRoute(next);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Proteccion de rutas: /app exige sesion y /login no tiene sentido si ya hay sesion.
+  useEffect(() => {
+    if (authLoading) return;
+    if (route === '/login' && authUser) navigate('/app', true);
+    else if (route === '/app' && !authUser) navigate('/login', true);
+  }, [authLoading, authUser, route, navigate]);
+
   useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -996,6 +1071,7 @@ function App() {
     saveToken(data.token);
     setCurrentView('list');
     setAuthUser(data.user);
+    navigate('/app', true);
   };
 
   // =================== Historial ===================
@@ -1332,9 +1408,11 @@ function App() {
     setLivePhase(null);
     setFormPhase(null);
     setAiStatus(INITIAL_AI_STATUS);
+    navigate('/login', true);
     if (expired) showToast('Tu sesion expiro. Inicia sesion de nuevo.', 'info');
   };
   logoutRef.current = cerrarSesion;
+  liveRef.current = Boolean(session);
 
   // =================== Formulario ===================
   const abrirFormulario = () => { setFormData(INITIAL_FORM); setFormPhase(null); setCurrentView('form'); };
@@ -1350,6 +1428,8 @@ function App() {
   const otherRuns = detailPhases.filter((run) => !PHASE_LABEL[run.phase]);
 
   // =================== Render ===================
+  // '/' es publica: se muestra de inmediato, sin esperar la verificacion de sesion
+  if (route === '/') return <LandingFrame onNavigate={navigate} />;
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -1357,7 +1437,10 @@ function App() {
       </div>
     );
   }
-  if (!authUser) return <LandingPage onLogin={iniciarSesion} />;
+  if (route === '/login') {
+    return authUser ? null : <LoginPage onLogin={iniciarSesion} onBack={() => navigate('/')} />;
+  }
+  if (!authUser) return null; // /app sin sesion: el efecto de proteccion redirige a /login
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-800">
